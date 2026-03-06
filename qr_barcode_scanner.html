@@ -1,0 +1,362 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <title>QR / Barcode Scanner & Parcel Capture</title>
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+
+    <!-- Bootstrap CSS -->
+    <link
+      rel="stylesheet"
+      href="https://maxcdn.bootstrapcdn.com/bootstrap/3.4.1/css/bootstrap.min.css"
+    />
+
+    <!-- Html5 QRCode library -->
+    <script src="https://unpkg.com/html5-qrcode@2.0.9/dist/html5-qrcode.min.js"></script>
+
+    <style>
+      #result {
+        margin-top: 20px;
+        font-size: 18px;
+        font-weight: bold;
+        text-align: center;
+      }
+      #result a {
+        color: blue;
+        text-decoration: underline;
+      }
+      #countdown {
+        font-size: 16px;
+        color: red;
+        margin-top: 5px;
+      }
+      #type {
+        font-size: 16px;
+        color: darkblue;
+        margin-top: 5px;
+      }
+      #scanner {
+        margin: 20px auto;
+        width: 320px;
+        height: 320px;
+        position: relative;
+      }
+      .btn-scan {
+        margin: 10px;
+      }
+      #file-input-container {
+        display: none;
+        width: 320px;
+        height: 200px;
+        border: 2px dashed #007bff;
+        margin: 20px auto;
+        position: relative;
+        cursor: pointer;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        flex-direction: column;
+        color: #007bff;
+        font-weight: bold;
+      }
+      #file-input-container:hover {
+        background-color: #f0f8ff;
+      }
+      #file-input {
+        display: none;
+      }
+      #uploaded-image {
+        max-width: 320px;
+        max-height: 200px;
+        margin: 10px auto;
+        display: none;
+        border: 1px solid #aaa;
+      }
+      #home-btn {
+        display: none;
+        margin: 10px;
+      }
+      #capture-canvas {
+        max-width: 320px;
+        max-height: 240px;
+        margin: 10px auto;
+        display: none;
+        border: 1px solid #aaa;
+      }
+      #download-btn {
+        display: none;
+        margin: 10px;
+      }
+    </style>
+  </head>
+  <body>
+    <div class="container text-center">
+      <h2>📷 QR / Barcode Scanner & Parcel Capture</h2>
+      <button id="start-qr" class="btn btn-primary btn-scan">
+        สแกน QR Code
+      </button>
+      <button id="start-barcode" class="btn btn-success btn-scan">
+        สแกน Barcode
+      </button>
+      <button id="start-file" class="btn btn-info btn-scan">
+        สแกนจากไฟล์รูปภาพ
+      </button>
+      <button id="start-capture" class="btn btn-dark btn-scan">
+        📸 ถ่ายรูปพัสดุ
+      </button>
+      <button id="home-btn" class="btn btn-warning">🏠 Home</button>
+
+      <!-- กล้องแสดงผล -->
+      <div id="scanner" style="display: none"></div>
+
+      <!-- กรอบสแกนไฟล์รูปภาพ -->
+      <div id="file-input-container">
+        คลิกหรือลากไฟล์มาที่นี่
+        <input type="file" id="file-input" accept="image/*" />
+      </div>
+      <img id="uploaded-image" src="" alt="Uploaded Image" />
+
+      <!-- Canvas ถ่ายรูป -->
+      <canvas id="capture-canvas"></canvas>
+      <button id="download-btn" class="btn btn-success">💾 ดาวน์โหลดรูป</button>
+
+      <!-- แสดงผล -->
+      <div id="result">👉 รอสแกน...</div>
+      <div id="type"></div>
+      <div id="countdown"></div>
+    </div>
+
+    <script>
+      let countdownTimer
+      let html5QrCode = null
+      let currentMode = null // 'QR', 'BARCODE', 'FILE', 'CAPTURE'
+      let captureStream = null
+
+      function showResult(decodedText, type = 'ไม่ทราบ') {
+        const resultDiv = document.getElementById('result')
+        const typeDiv = document.getElementById('type')
+        const countdownDiv = document.getElementById('countdown')
+
+        if (type && type.toLowerCase().includes('code'))
+          type = type.toUpperCase()
+
+        if (
+          decodedText.startsWith('http://') ||
+          decodedText.startsWith('https://')
+        ) {
+          resultDiv.innerHTML = `✅ สแกนได้: <a href="${decodedText}" target="_blank">${decodedText}</a>`
+        } else {
+          resultDiv.innerHTML = `✅ สแกนได้: ${decodedText}`
+        }
+
+        typeDiv.innerText = `📌 ประเภทโค้ด: ${type}`
+
+        clearInterval(countdownTimer)
+        let timeLeft = 60
+        countdownDiv.innerText = `ข้อมูลจะหายใน ${timeLeft} วินาที`
+
+        countdownTimer = setInterval(() => {
+          timeLeft--
+          if (timeLeft > 0) {
+            countdownDiv.innerText = `ข้อมูลจะหายใน ${timeLeft} วินาที`
+          } else {
+            clearInterval(countdownTimer)
+            resultDiv.innerHTML = '👉 รอสแกน...'
+            typeDiv.innerHTML = ''
+            countdownDiv.innerHTML = ''
+          }
+        }, 1000)
+      }
+
+      function stopScan() {
+        if (html5QrCode) {
+          html5QrCode.stop().catch(() => {})
+          html5QrCode.clear()
+          html5QrCode = null
+        }
+        if (captureStream) {
+          captureStream.getTracks().forEach((track) => track.stop())
+          captureStream = null
+        }
+        document.getElementById('scanner').innerHTML = ''
+      }
+
+      // สแกน QR
+      function startQrScan() {
+        currentMode = 'QR'
+        document.getElementById('scanner').style.display = 'block'
+        document.getElementById('file-input-container').style.display = 'none'
+        document.getElementById('uploaded-image').style.display = 'none'
+        document.getElementById('capture-canvas').style.display = 'none'
+        document.getElementById('download-btn').style.display = 'none'
+        document.getElementById('home-btn').style.display = 'inline-block'
+
+        stopScan()
+
+        html5QrCode = new Html5Qrcode('scanner')
+        html5QrCode
+          .start(
+            { facingMode: 'environment' },
+            { fps: 10, qrbox: 250 },
+            (decodedText, decodedResult) => {
+              showResult(
+                decodedText,
+                decodedResult.result.format.formatName || 'QR_CODE'
+              )
+            }
+          )
+          .catch((err) => console.error('ไม่สามารถเปิดกล้องได้', err))
+      }
+
+      // สแกน Barcode
+      function startBarcodeScan() {
+        currentMode = 'BARCODE'
+        document.getElementById('scanner').style.display = 'block'
+        document.getElementById('file-input-container').style.display = 'none'
+        document.getElementById('uploaded-image').style.display = 'none'
+        document.getElementById('capture-canvas').style.display = 'none'
+        document.getElementById('download-btn').style.display = 'none'
+        document.getElementById('home-btn').style.display = 'inline-block'
+
+        stopScan()
+
+        html5QrCode = new Html5Qrcode('scanner')
+        html5QrCode
+          .start(
+            { facingMode: 'environment' },
+            {
+              fps: 10,
+              qrbox: 250,
+              formatsToSupport: [
+                Html5QrcodeSupportedFormats.CODE_128,
+                Html5QrcodeSupportedFormats.EAN_13,
+                Html5QrcodeSupportedFormats.EAN_8,
+                Html5QrcodeSupportedFormats.UPC_A,
+                Html5QrcodeSupportedFormats.UPC_E
+              ]
+            },
+            (decodedText, decodedResult) => {
+              showResult(
+                decodedText,
+                decodedResult.result.format.formatName || 'BAR_CODE'
+              )
+            }
+          )
+          .catch((err) => console.error('ไม่สามารถเปิดกล้องได้', err))
+      }
+
+      // สแกนจากไฟล์
+      document.getElementById('start-file').addEventListener('click', () => {
+        stopScan()
+        document.getElementById('scanner').style.display = 'none'
+        document.getElementById('file-input-container').style.display = 'flex'
+        document.getElementById('uploaded-image').style.display = 'none'
+        document.getElementById('capture-canvas').style.display = 'none'
+        document.getElementById('download-btn').style.display = 'none'
+        document.getElementById('home-btn').style.display = 'inline-block'
+      })
+
+      const fileInputContainer = document.getElementById('file-input-container')
+      const fileInput = document.getElementById('file-input')
+      const uploadedImage = document.getElementById('uploaded-image')
+
+      fileInputContainer.addEventListener('click', () => fileInput.click())
+
+      fileInput.addEventListener('change', (e) => {
+        if (e.target.files.length === 0) return
+        const file = e.target.files[0]
+
+        const reader = new FileReader()
+        reader.onload = function (event) {
+          uploadedImage.src = event.target.result
+          uploadedImage.style.display = 'block'
+
+          const html5QrCodeFile = new Html5Qrcode('scanner')
+          html5QrCodeFile
+            .scanFile(file, true)
+            .then((decodedText) => showResult(decodedText, 'FILE_SCAN'))
+            .catch(() => alert('❌ ไม่พบ QR หรือ Barcode ในรูป'))
+        }
+        reader.readAsDataURL(file)
+      })
+
+      // ถ่ายรูปพัสดุ
+      document
+        .getElementById('start-capture')
+        .addEventListener('click', async () => {
+          stopScan()
+          currentMode = 'CAPTURE'
+          document.getElementById('scanner').style.display = 'block'
+          document.getElementById('file-input-container').style.display = 'none'
+          document.getElementById('uploaded-image').style.display = 'none'
+          document.getElementById('capture-canvas').style.display = 'none'
+          document.getElementById('download-btn').style.display = 'none'
+          document.getElementById('home-btn').style.display = 'inline-block'
+
+          const videoContainer = document.getElementById('scanner')
+          videoContainer.innerHTML = ''
+
+          const video = document.createElement('video')
+          video.style.width = '320px'
+          video.style.height = '240px'
+          videoContainer.appendChild(video)
+
+          try {
+            captureStream = await navigator.mediaDevices.getUserMedia({
+              video: { facingMode: 'environment' },
+              audio: false
+            })
+            video.srcObject = captureStream
+            video.play()
+          } catch (err) {
+            alert('❌ ไม่สามารถเข้าถึงกล้องได้')
+            console.error(err)
+            return
+          }
+
+          const snapBtn = document.createElement('button')
+          snapBtn.innerText = '📸 ถ่ายรูปพัสดุ'
+          snapBtn.className = 'btn btn-primary btn-scan'
+          videoContainer.appendChild(snapBtn)
+
+          snapBtn.addEventListener('click', () => {
+            const canvas = document.getElementById('capture-canvas')
+            canvas.width = video.videoWidth
+            canvas.height = video.videoHeight
+            const ctx = canvas.getContext('2d')
+            ctx.drawImage(video, 0, 0, canvas.width, canvas.height)
+            canvas.style.display = 'block'
+
+            const downloadBtn = document.getElementById('download-btn')
+            downloadBtn.style.display = 'inline-block'
+            downloadBtn.onclick = () => {
+              const link = document.createElement('a')
+              link.href = canvas.toDataURL('image/png')
+              link.download = 'parcel.png'
+              link.click()
+            }
+          })
+        })
+
+      // ปุ่ม Home
+      document.getElementById('home-btn').addEventListener('click', () => {
+        stopScan()
+        document.getElementById('scanner').style.display = 'none'
+        document.getElementById('file-input-container').style.display = 'none'
+        document.getElementById('uploaded-image').style.display = 'none'
+        document.getElementById('capture-canvas').style.display = 'none'
+        document.getElementById('download-btn').style.display = 'none'
+        document.getElementById('home-btn').style.display = 'none'
+        document.getElementById('result').innerHTML = '👉 รอสแกน...'
+        document.getElementById('type').innerHTML = ''
+        document.getElementById('countdown').innerHTML = ''
+        fileInput.value = ''
+      })
+
+      document.getElementById('start-qr').addEventListener('click', startQrScan)
+      document
+        .getElementById('start-barcode')
+        .addEventListener('click', startBarcodeScan)
+    </script>
+  </body>
+</html>
